@@ -18,7 +18,9 @@
     unlock-height: uint,
     oracle-verified: bool,
     released: bool,
-    created-at: uint
+    created-at: uint,
+    last-heartbeat: uint,
+    heartbeat-interval: uint
   }
 )
 
@@ -82,7 +84,9 @@
         unlock-height: unlock-height,
         oracle-verified: false,
         released: false,
-        created-at: stacks-block-height
+        created-at: stacks-block-height,
+        last-heartbeat: stacks-block-height,
+        heartbeat-interval: u4320
       }
     )
     
@@ -193,5 +197,81 @@
       (merge vault-data { unlock-height: new-unlock-height })
     )
     (ok true)
+  )
+)
+
+
+(define-constant ERR-HEARTBEAT-STILL-ACTIVE (err u8))
+
+(define-read-only (is-heartbeat-expired (vault-id uint))
+  (match (get-vault vault-id)
+    vault-data
+      (>= (- stacks-block-height (get last-heartbeat vault-data)) (get heartbeat-interval vault-data))
+    false
+  )
+)
+
+(define-read-only (get-heartbeat-status (vault-id uint))
+  (match (get-vault vault-id)
+    vault-data
+      (ok {
+        last-heartbeat: (get last-heartbeat vault-data),
+        interval: (get heartbeat-interval vault-data),
+        blocks-since-heartbeat: (- stacks-block-height (get last-heartbeat vault-data)),
+        is-expired: (>= (- stacks-block-height (get last-heartbeat vault-data)) (get heartbeat-interval vault-data))
+      })
+    ERR-NOT-FOUND
+  )
+)
+
+(define-public (owner-heartbeat (vault-id uint))
+  (let
+    (
+      (vault-data (unwrap! (get-vault vault-id) ERR-NOT-FOUND))
+    )
+    (asserts! (is-eq tx-sender (get owner vault-data)) ERR-UNAUTHORIZED)
+    (asserts! (not (get released vault-data)) ERR-ALREADY-RELEASED)
+    
+    (map-set vaults
+      { vault-id: vault-id }
+      (merge vault-data { last-heartbeat: stacks-block-height })
+    )
+    (ok stacks-block-height)
+  )
+)
+
+(define-public (update-heartbeat-interval (vault-id uint) (new-interval uint))
+  (let
+    (
+      (vault-data (unwrap! (get-vault vault-id) ERR-NOT-FOUND))
+    )
+    (asserts! (is-eq tx-sender (get owner vault-data)) ERR-UNAUTHORIZED)
+    (asserts! (not (get released vault-data)) ERR-ALREADY-RELEASED)
+    (asserts! (> new-interval u0) ERR-TIME-LOCKED)
+    
+    (map-set vaults
+      { vault-id: vault-id }
+      (merge vault-data { heartbeat-interval: new-interval })
+    )
+    (ok true)
+  )
+)
+
+(define-public (claim-via-heartbeat-expiry (vault-id uint))
+  (let
+    (
+      (vault-data (unwrap! (get-vault vault-id) ERR-NOT-FOUND))
+    )
+    (asserts! (is-eq tx-sender (get heir vault-data)) ERR-UNAUTHORIZED)
+    (asserts! (not (get released vault-data)) ERR-ALREADY-RELEASED)
+    (asserts! (is-heartbeat-expired vault-id) ERR-HEARTBEAT-STILL-ACTIVE)
+    
+    (try! (as-contract (stx-transfer? (get balance vault-data) tx-sender (get heir vault-data))))
+    
+    (map-set vaults
+      { vault-id: vault-id }
+      (merge vault-data { released: true, balance: u0 })
+    )
+    (ok (get balance vault-data))
   )
 )
